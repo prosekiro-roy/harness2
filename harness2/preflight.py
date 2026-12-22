@@ -19,10 +19,56 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+from pathlib import Path
 
 from . import config
 from .install import PATCHES, missing_runners
 from .substrate.opencode import OpencodeSubstrate
+
+# What OpenCode and Codex load from every directory between a workspace and its Git root.
+AGENT_CONFIG = (
+    "AGENTS.md",
+    "CLAUDE.md",
+    ".agents",
+    ".claude",
+    ".codex",
+    ".opencode",
+    "opencode.json",
+    "opencode.jsonc",
+)
+
+
+def isolate_runs(runs: Path) -> bool:
+    """Keep an enclosing checkout's own agent configuration out of the rollouts under `runs`.
+
+    OpenCode and Codex walk up from a workspace to the nearest Git root and load every
+    instruction file, skill and config on the way, so a workspace under `<checkout>/runs`
+    would be solved with the developer harness of the checkout on top of the harness under
+    test. An empty Git repository at `runs` makes `runs` that root. It is created only when
+    there is something to keep out; returns whether it was.
+    """
+    runs = Path(runs).resolve()
+    if (runs / ".git").exists():
+        return False
+    home = Path.home().resolve()
+    for parent in runs.parents:
+        if parent == home:  # user-level configuration is global, not inherited by path
+            return False
+        if any((parent / name).exists() for name in AGENT_CONFIG):
+            break
+        if (parent / ".git").exists():  # the agents stop here too
+            return False
+    else:
+        return False
+    runs.mkdir(parents=True, exist_ok=True)
+    try:
+        subprocess.run(["git", "init", "-q", str(runs)], check=True, capture_output=True, text=True)
+    except (OSError, subprocess.CalledProcessError) as exc:
+        raise RuntimeError(
+            f"cannot isolate {runs} from the agent configuration of {parent}: git init failed "
+            f"({exc}); install git or set HARNESS2_RUNS_DIR outside that directory"
+        ) from exc
+    return True
 
 
 def check(adapter, *, judge=False) -> list[str]:
@@ -43,10 +89,20 @@ def check(adapter, *, judge=False) -> list[str]:
             errors.append(f"{label}: {type(exc).__name__}; see README.md")
             return False
 
+    substrate = adapter.substrate.name
+    opencode = config.needs_opencode(substrate)
+
+    def improver_cli():
+        if config.IMPROVER_CHANNEL == "claude_cli":
+            from .substrate.claude import cli_version
+
+            cli_version()
+
     for validate in (
-        lambda: config.validate_models(judge=judge),
+        lambda: config.validate_models(judge=judge, substrate=substrate),
         adapter.tasks,
-        OpencodeSubstrate().preflight,
+        OpencodeSubstrate().preflight if opencode else lambda: None,
+        improver_cli,
         adapter.preflight,
     ):
         try:
@@ -57,7 +113,7 @@ def check(adapter, *, judge=False) -> list[str]:
     bench = adapter.spec.name.split("-", 1)[0]
     name = {"jb": "job-bench-eval", "lab": "harvey-labs", "wb": "workbuddy-bench"}[bench]
     repo = config.DEPENDENCIES / name
-    for dependency in (name, "opencode"):
+    for dependency in (name, "opencode") if opencode else (name,):
         target = config.DEPENDENCIES / dependency
         if (target / ".git").exists():
             try:
@@ -73,12 +129,18 @@ def check(adapter, *, judge=False) -> list[str]:
             f"{dependency} patch",
             ["git", "-C", target, "apply", "--reverse", "--check", patch],
         )
-    if not (config.OPENCODE_DIR / "node_modules").is_dir():
+    if opencode and not (config.OPENCODE_DIR / "node_modules").is_dir():
         errors.append(f"OpenCode dependencies missing; run harness2-setup {bench}")
 
-    if any(
-        m.startswith("google-vertex") for m in (config.SOLVER_MODEL_OC, config.IMPROVER_MODEL)
-    ) or (judge and (bench == "wb" or config.JUDGE_MODEL.startswith(("claude", "gemini")))):
+    claude_on_vertex = config.CLAUDE_AUTH == "vertex" and (
+        substrate == "cc" or config.IMPROVER_CHANNEL == "claude_cli"
+    )
+    opencode_models = (config.SOLVER_MODEL_OC, config.IMPROVER_MODEL) if opencode else ()
+    if (
+        claude_on_vertex
+        or any(m.startswith("google-vertex") for m in opencode_models)
+        or (judge and (bench == "wb" or config.JUDGE_MODEL.startswith(("claude", "gemini"))))
+    ):
         probe(
             "Google Application Default Credentials",
             ["gcloud", "auth", "application-default", "print-access-token"],

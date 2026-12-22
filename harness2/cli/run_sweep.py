@@ -140,9 +140,10 @@ def _main(args: argparse.Namespace) -> int:
 
     adapter = C.make_adapter(args.bench, args.subset, args.substrate, args.split_file)
     _stream_for(adapter, args)
-    from ..preflight import require_ready
+    from ..preflight import isolate_runs, require_ready
 
     require_ready(adapter, judge=True)
+    isolate_runs(config.RUNS)
 
     runs_root = C.runs_root_for(adapter)
     library_root = C.library_root_for(adapter, args.k, seed=args.seed)
@@ -206,17 +207,35 @@ def _main(args: argparse.Namespace) -> int:
     return 2 if failed else 0
 
 
+def _improver() -> str:
+    if config.IMPROVER_CHANNEL == "claude_cli":
+        from ..substrate.claude import endpoint_identity
+
+        return f"{config.PROPOSER_MODEL_BY_CHANNEL['claude_cli']} via {endpoint_identity()}"
+    return config.IMPROVER_MODEL
+
+
+def _endpoint(substrate: str) -> str:
+    if substrate == "cc":
+        from ..substrate.claude import endpoint_identity
+
+        return endpoint_identity()
+    return config.CODEX_BASE_URL if substrate == "cx" else ""
+
+
 def _check_identity(adapter, args, namespace_dir: Path) -> None:
     """Prevent a resumed run or library from silently mixing models or task partitions."""
     identity = {
         "method_version": config.METHOD_VERSION,
-        "executor": config.SOLVER_MODEL_OC if args.substrate == "oc" else config.SOLVER_MODEL_CX,
-        "improver": config.IMPROVER_MODEL,
+        "executor": {"oc": config.SOLVER_MODEL_OC, "cc": config.SOLVER_MODEL_CC}.get(
+            args.substrate, config.SOLVER_MODEL_CX
+        ),
+        "improver": _improver(),
         "judge": config.JUDGE_MODEL,
         "project": config.VERTEX_PROJECT,
         "location": config.VERTEX_REGION,
         "judge_endpoint": config.JB_JUDGE_API_BASE,
-        "endpoint": config.CODEX_BASE_URL if args.substrate == "cx" else "",
+        "endpoint": _endpoint(args.substrate),
         "split": args.split,
         "tasks": _stream_for(adapter, args)[1],
         "max_tasks": args.max_tasks,

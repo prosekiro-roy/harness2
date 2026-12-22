@@ -93,25 +93,20 @@ class Proposer:
             raise ValueError("Set HARNESS2_IMPROVER_MODEL before starting model sessions")
 
     def env(self) -> dict[str, str]:
-        keep = () if self.spec.kind == "claude_cli" else config.provider_keys(self.spec.model)
-        e = config.scrub_env(keep=keep)
         if self.spec.kind == "claude_cli":
-            e.update(
-                {
-                    "CLAUDE_CODE_USE_VERTEX": "1",
-                    "ANTHROPIC_VERTEX_PROJECT_ID": self.project,
-                    "CLOUD_ML_REGION": self.region,
-                    "ANTHROPIC_MODEL": self.spec.model,
-                }
-            )
-        else:
-            e.update(
-                {
-                    "GOOGLE_VERTEX_PROJECT": self.project,
-                    "GOOGLE_VERTEX_LOCATION": self.region,
-                    "VERTEXAI_LOCATION": self.region,
-                }
-            )
+            e = config.claude_env()
+            if "CLAUDE_CODE_USE_VERTEX" in e:
+                e["ANTHROPIC_VERTEX_PROJECT_ID"] = self.project
+                e["CLOUD_ML_REGION"] = self.region
+            return e
+        e = config.scrub_env(keep=config.provider_keys(self.spec.model))
+        e.update(
+            {
+                "GOOGLE_VERTEX_PROJECT": self.project,
+                "GOOGLE_VERTEX_LOCATION": self.region,
+                "VERTEXAI_LOCATION": self.region,
+            }
+        )
         return e
 
     def call(
@@ -201,15 +196,25 @@ class Proposer:
     def _claude_cli(
         self, cwd: Path, mission: str, system: str, wall: int
     ) -> tuple[str, float, str]:
-        cli = shutil.which("claude") or "claude"
+        from ..substrate.claude import require_clean_workspace
+
+        # The session must be steered by the mission alone, not by the user's own Claude
+        # Code configuration or anything in the directories above its scratch directory.
+        require_clean_workspace(cwd)
         cmd = [
-            cli,
+            config.claude_bin(),
             "--dangerously-skip-permissions",
             "-p",
+            "--model",
+            self.spec.model,
             "--output-format",
             "json",
             "--effort",
             self.spec.effort,
+            "--setting-sources",
+            "project",
+            "--strict-mcp-config",
+            "--no-session-persistence",
         ]
         stdin = mission
         if system:

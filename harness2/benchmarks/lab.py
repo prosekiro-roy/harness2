@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""LAB (harvey-labs) adapter: one class for both substrate cells.
+"""LAB (harvey-labs) adapter: one class for every substrate cell.
 
 Upstream tools run in subprocesses under `config.LAB_PYTHON`.
 `_task_json` strips grading criteria before exposing task data to the improver.
@@ -25,6 +25,7 @@ import os
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import threading
 from dataclasses import replace
@@ -36,6 +37,7 @@ from ..core import runmark as RM
 from ..core import tree as HT
 from ..core.spec import BenchPrompts, BenchSpec, resolve_channel_model
 from ..substrate.base import Install, RunRequest
+from ..substrate.claude import CLAUDE_SURFACE, ClaudeSubstrate, require_clean_workspace
 from ..substrate.codex import CODEX_SURFACE, CodexSubstrate
 from ..substrate.opencode import OPENCODE_SURFACE, OpencodeSubstrate
 from .tasks import discover, select
@@ -492,15 +494,20 @@ def _require_runtime_scripts() -> frozenset[str]:
     return names
 
 
+_SESSION_PREFIX = {"oc": "opencode", "cx": "codex", "cc": "claude"}
+_INSTALL_MODE = {"oc": "workspace_config", "cx": "codex_root", "cc": "claude_root"}
+CC_RUNNER = Path(__file__).resolve().parent / "lab_claude_runner.py"
+
+
 def lab_spec(substrate_name: str) -> BenchSpec:
     """The LAB BenchSpec for one substrate cell. A value, not a code path."""
-    if substrate_name not in ("oc", "cx"):
-        raise ValueError(f"substrate must be 'oc' or 'cx', got {substrate_name!r}")
+    if substrate_name not in _INSTALL_MODE:
+        raise ValueError(f"substrate must be 'oc', 'cx' or 'cc', got {substrate_name!r}")
     channel = resolve_channel_model(None, None, effort="high")
     return BenchSpec(
         name="lab",
         runs_root=config.RUNS / "lab",
-        install_mode="workspace_config" if substrate_name == "oc" else "codex_root",
+        install_mode=_INSTALL_MODE[substrate_name],
         prompts=LAB_BASE,
         channels={"proposer": channel, "selector": channel},
         domain_word="practice area",
@@ -539,11 +546,15 @@ class LabAdapter:
             self.substrate = OpencodeSubstrate(launcher=self._launch_oc)
             self.model = model or config.SOLVER_MODEL_OC
             self._results_root = config.RUNS / "lab" / "results" / "oc"
-        else:
+        elif substrate == "cx":
             self.substrate = CodexSubstrate(launcher=self._launch_cx)
             self.model = model or config.SOLVER_MODEL_CX
 
             self._results_root = config.RUNS / "lab" / "results" / "cx"
+        else:
+            self.substrate = ClaudeSubstrate(launcher=self._launch_cc)
+            self.model = model or config.SOLVER_MODEL_CC
+            self._results_root = config.RUNS / "lab" / "results" / "cc"
         self.timeout = int(timeout or 3600)
         self.skill_mode = skill_mode
         self.solver_effort = solver_effort
@@ -754,6 +765,46 @@ class LabAdapter:
             dirs.append(self._run_dir(run_id))
         return dirs
 
+    def _launch_cc(self, req: RunRequest, install: Install) -> list[Path]:
+        dirs = []
+        for run_id in req.run_ids:
+            cmd = [
+                sys.executable,
+                "-u",
+                str(CC_RUNNER),
+                "--lab-repo",
+                str(config.lab_repo()),
+                "--results-root",
+                str(self._results_root),
+                "--task",
+                req.task_ref,
+                "--run-id",
+                run_id,
+                "--model",
+                self.model,
+                "--reasoning-effort",
+                self.solver_effort,
+                "--timeout",
+                str(req.timeout),
+                "--harness-dir",
+                str(install.staging_dir),
+            ]
+            env = self.substrate.exec_env()
+            env["PATH"] = f"{config.LAB_PYTHON.parent}:" + env.get("PATH", "")
+            try:
+                run_detached(
+                    cmd,
+                    env=env,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=req.timeout + 900,
+                )
+            except subprocess.TimeoutExpired:
+                print(f"  [lab-cc] runner wall-timeout for {req.task_ref} @ {run_id}", flush=True)
+            dirs.append(self._run_dir(run_id))
+        return dirs
+
     def _safe_rmtree(self, d: Path) -> None:
         """rm -rf restricted to this cell's results root — a guard, not a convenience."""
         d = Path(d).resolve()
@@ -779,7 +830,7 @@ class LabAdapter:
 
     def trajectory(self, run_dir: Path, *, obs_trunc: int) -> str:
         """The substrate's ONE renderer over the raw session stream, effectively uncapped."""
-        name = "opencode_session.jsonl" if self.substrate.name == "oc" else "codex_session.jsonl"
+        name = f"{_SESSION_PREFIX[self.substrate.name]}_session.jsonl"
         stream = Path(run_dir) / name
         if not stream.is_file():
             return f"(no trajectory recorded for {Path(run_dir).name})"
@@ -843,7 +894,7 @@ class LabAdapter:
         if self.substrate.name == "oc":
             d = self.spec.runs_root / f"_base_harness_{self.skill_mode}_{os.getpid()}"
         else:
-            d = self.spec.runs_root / f"_base_harness_cx_{os.getpid()}"
+            d = self.spec.runs_root / f"_base_harness_{self.substrate.name}_{os.getpid()}"
         with _BASE_LOCK:
             if d not in _BASE_DONE:
                 if self.substrate.name == "oc":
@@ -857,18 +908,22 @@ class LabAdapter:
                         },
                         d,
                     )
-                else:
+                elif self.substrate.name == "cx":
                     HT.write_tree(CODEX_SURFACE, {"AGENTS.md": CODEX_BASE_BODY}, d)
+                else:
+                    HT.write_tree(CLAUDE_SURFACE, {"CLAUDE.md": CODEX_BASE_BODY}, d)
                 _BASE_DONE.add(d)
         return d
 
     def validate_tree(self, tree: dict[str, str]) -> None:
         """LAB environment invariants: deliverables go to output/, binary documents are read
-        via scripts/read_doc.py. oc checks the RENDERED prompt, cx the AGENTS.md body."""
+        via scripts/read_doc.py. oc checks the RENDERED prompt, cx and cc the always-on file."""
         if self.substrate.name == "oc":
             self._validate_oc(tree)
-        else:
+        elif self.substrate.name == "cx":
             self._validate_cx(tree)
+        else:
+            self._validate_cx(tree, CLAUDE_SURFACE)
 
     def _validate_oc(self, tree: dict[str, str]) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -903,22 +958,23 @@ class LabAdapter:
         if errs:
             raise ValueError(" | ".join(errs))
 
-    def _validate_cx(self, tree: dict[str, str]) -> None:
-        body = HT.always_on_text(CODEX_SURFACE, tree)
+    def _validate_cx(self, tree: dict[str, str], surface=CODEX_SURFACE) -> None:
+        body = HT.always_on_text(surface, tree)
+        name = surface.always_on[0]
         errs = []
         if "output/" not in body:
             errs.append(
-                "AGENTS.md must say deliverables go to `output/<filename>` "
-                "explicitly -- under codex nothing routes relative paths, and "
+                f"{name} must say deliverables go to `output/<filename>` "
+                f"explicitly -- under {surface.name} nothing routes relative paths, and "
                 "anything left outside output/ is invisible to grading. Add the "
-                "output/ rule back to AGENTS.md."
+                f"output/ rule back to {name}."
             )
         if "read_doc.py" not in body:
             errs.append(
-                "AGENTS.md must say .docx/.pdf/.pptx/.xlsx are readable only via "
+                f"{name} must say .docx/.pdf/.pptx/.xlsx are readable only via "
                 "`python3 scripts/read_doc.py <path>` -- shell reads of binary "
                 "documents return noise, silently. Add the read_doc.py rule back "
-                "to AGENTS.md."
+                f"to {name}."
             )
         if errs:
             raise ValueError(" | ".join(errs))
@@ -958,8 +1014,13 @@ class LabAdapter:
         if self.substrate.name == "oc":
             _require_runner(config.lab_repo() / "opencode" / "run_opencode.py")
             _require_runtime_scripts()
-        else:
+        elif self.substrate.name == "cx":
             _require_runner(config.lab_repo() / "external" / "adapt_runs_cx" / "run_codex_lab.py")
+        else:
+            from .lab_claude_runner import scratch_base
+
+            _require_runner(config.lab_repo() / "opencode" / "scripts" / "read_doc.py")
+            require_clean_workspace(scratch_base() / "rollout" / "ws")
         try:
             r = subprocess.run(
                 [str(config.LAB_PYTHON), "-c", "import evaluation.scoring"],

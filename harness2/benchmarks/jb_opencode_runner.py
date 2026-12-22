@@ -268,8 +268,11 @@ def _note_exit(traj_file: Path, log_file: Path, code: int, *, limit: str, kept: 
     _log(log_file, f"[{_hms()}] EXIT {code}: {message}")
 
 
-def run_one(cfg: Settings, task_id: str) -> bool:
+def run_one(cfg, task_id: str, *, stage=_stage, attempt_once=_attempt) -> bool:
     """Roll one task; the existing-output skip mirrors the adapter's resume, for direct runs.
+
+    `stage` installs the harness in a fresh workspace and `attempt_once` runs the executor
+    there; another executor's launcher passes its own and shares the rest.
 
     True only when deliverables landed in `model_output/<label>/`. A rollout that dies
     on auth or the proxy still writes a trajectory, so the caller must not read one as
@@ -294,7 +297,7 @@ def run_one(cfg: Settings, task_id: str) -> bool:
 
     workspace = TEMP_BASE / f"{task_name}_{cfg.label}_{os.getpid()}"
     output_dir = workspace / "output"
-    _stage(task_dir, cfg.render_dir, workspace)
+    stage(task_dir, cfg.render_dir, workspace)
     _stage_sandbox(workspace)
 
     for attempt in range(1, cfg.max_retries + 1):
@@ -303,7 +306,7 @@ def run_one(cfg: Settings, task_id: str) -> bool:
             _stage_sandbox(workspace)
         traj_file = traj_dir / f"{task_name}_{cfg.label}_attempt{attempt}_{_stamp()}.jsonl"
         _log(log_file, f"[{_hms()}] run {task_id} ({cfg.label}) attempt {attempt} -> {traj_file}")
-        code = _attempt(cfg, workspace, traj_file, log_file, task_name, attempt)
+        code = attempt_once(cfg, workspace, traj_file, log_file, task_name, attempt)
         _note_exit(
             traj_file, log_file, code, limit=cfg.timeout_per_task, kept=_nonempty(output_dir)
         )
