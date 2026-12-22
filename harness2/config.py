@@ -188,18 +188,52 @@ WB_MAX_JOBS = {"oc": 1, "cx": 1}
 WB_MAX_TRIALS = {"oc": 2, "cx": 2}
 WB_MODEL_CONNECTION = "local_proxy"
 
-DEFAULT_PROPOSER_CHANNEL = "opencode"
-PROPOSER_MODEL_BY_CHANNEL = {"opencode": IMPROVER_MODEL, "claude_cli": IMPROVER_MODEL}
+# The improver runs through OpenCode ("opencode") or Claude Code ("claude_cli"); on Claude
+# Code its model is a bare Anthropic id and defaults to the Claude Code executor's.
+IMPROVER_CHANNEL = env("HARNESS2_IMPROVER_CHANNEL", "opencode")
+DEFAULT_PROPOSER_CHANNEL = IMPROVER_CHANNEL
+PROPOSER_MODEL_BY_CHANNEL = {
+    "opencode": IMPROVER_MODEL,
+    "claude_cli": env("HARNESS2_IMPROVER_MODEL", "") or SOLVER_MODEL_CC,
+}
+
+
+def needs_opencode(substrate: str) -> bool:
+    """Whether a run on `substrate` starts OpenCode at all, as executor or as improver."""
+    return substrate == "oc" or IMPROVER_CHANNEL == "opencode"
+
 PHASE_WIDTH = 2
 TRANSPORT_ATTEMPTS = 2
 PROPOSER_CONCURRENCY = 2
 
 
-def validate_models(*, judge: bool = False) -> None:
-    require("HARNESS2_SOLVER_MODEL", needed_by="executor rollouts")
-    if "/" not in SOLVER_MODEL_OC or "/" not in IMPROVER_MODEL:
+def validate_models(*, judge: bool = False, substrate: str = "oc") -> None:
+    if IMPROVER_CHANNEL not in PROPOSER_MODEL_BY_CHANNEL:
+        raise ConfigError(
+            f"HARNESS2_IMPROVER_CHANNEL must be one of {tuple(PROPOSER_MODEL_BY_CHANNEL)}"
+        )
+    on_claude = IMPROVER_CHANNEL == "claude_cli"
+    opencode_models = [] if on_claude else [IMPROVER_MODEL]
+    if substrate == "cc":
+        if not SOLVER_MODEL_CC:
+            raise ConfigError("HARNESS2_CLAUDE_MODEL is required for Claude Code rollouts")
+    else:
+        require("HARNESS2_SOLVER_MODEL", needed_by="executor rollouts")
+        opencode_models.append(SOLVER_MODEL_OC)
+    if any("/" not in m for m in opencode_models):
         raise ConfigError("Executor and improver models must use OpenCode's provider/model syntax")
-    if any(m.startswith("google-vertex") for m in (SOLVER_MODEL_OC, IMPROVER_MODEL)):
+    claude_improver = PROPOSER_MODEL_BY_CHANNEL.get("claude_cli", "")
+    if on_claude and (not claude_improver or "/" in claude_improver):
+        raise ConfigError(
+            "The Claude Code improver needs a bare Anthropic model id in "
+            "HARNESS2_IMPROVER_MODEL or HARNESS2_CLAUDE_MODEL"
+        )
+    uses_claude = on_claude or substrate == "cc"
+    if uses_claude and CLAUDE_AUTH not in CLAUDE_AUTH_MODES:
+        raise ConfigError(f"HARNESS2_CLAUDE_AUTH must be one of {CLAUDE_AUTH_MODES}")
+    if any(m.startswith("google-vertex") for m in opencode_models) or (
+        uses_claude and CLAUDE_AUTH == "vertex"
+    ):
         if not VERTEX_PROJECT:
             raise ConfigError("Set GOOGLE_CLOUD_PROJECT for Vertex AI")
     if judge:
@@ -256,6 +290,46 @@ _PROVIDER_KEYS = {
         "AWS_BEARER_TOKEN_BEDROCK",
     ),
 }
+
+
+# Sign-in state Claude Code reads from the environment. Every other CLAUDE*/ANTHROPIC_*
+# variable is dropped: a host Claude Code session exports its own tokens and settings so.
+CLAUDE_AUTH_KEYS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL")
+CLAUDE_LOGIN_KEYS = (*CLAUDE_AUTH_KEYS, "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CONFIG_DIR")
+CLAUDE_AUTH_MODES = ("login", "vertex")
+
+
+def claude_env(
+    base_env: Mapping[str, str] | None = None, *, config_dir: Path | None = None
+) -> dict[str, str]:
+    """The environment of a `claude -p` subprocess, as executor or improver.
+
+    `login` keeps the machine's Claude Code sign-in (and an API key or gateway, when that
+    is what the machine uses); `vertex` uses Application Default Credentials and, when
+    given, a throwaway `config_dir`, so no state from the user's own Claude Code is read.
+    """
+    if CLAUDE_AUTH not in CLAUDE_AUTH_MODES:
+        raise ConfigError(f"HARNESS2_CLAUDE_AUTH must be one of {CLAUDE_AUTH_MODES}")
+    keep = CLAUDE_LOGIN_KEYS if CLAUDE_AUTH == "login" else ()
+    out = {
+        name: value
+        for name, value in scrub_env(base_env, keep=CLAUDE_AUTH_KEYS).items()
+        if name in keep or not name.startswith(("CLAUDE", "ANTHROPIC_"))
+    }
+    if CLAUDE_AUTH == "vertex":
+        out.update(
+            {
+                "CLAUDE_CODE_USE_VERTEX": "1",
+                "ANTHROPIC_VERTEX_PROJECT_ID": VERTEX_PROJECT,
+                "CLOUD_ML_REGION": VERTEX_REGION,
+            }
+        )
+        if config_dir is not None:
+            out["CLAUDE_CONFIG_DIR"] = str(config_dir)
+    # Sessions must not learn from each other or change version under an experiment.
+    out["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = "1"
+    out["DISABLE_AUTOUPDATER"] = "1"
+    return out
 
 
 def provider_keys(model: str) -> tuple[str, ...]:

@@ -127,9 +127,7 @@ def main(args) -> int:
         else:
             (ws / "documents").mkdir()
         harness_dir = Path(args.harness_dir).resolve() if args.harness_dir else None
-        installed = install_harness(
-            ws, harness_dir, lab / "opencode" / "scripts" / "read_doc.py"
-        )
+        installed = install_harness(ws, harness_dir, lab / "opencode" / "scripts" / "read_doc.py")
         argv = ClaudeSubstrate().exec_argv(
             build_prompt(str(task.get("instructions", "")), ws),
             args.model,

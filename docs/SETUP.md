@@ -152,14 +152,27 @@ Codex runs with its sandbox disabled. Review the
 
 `--substrate cc` runs tasks with the [Claude Code](https://code.claude.com/docs)
 CLI already installed on the machine, on JobBench and LAB. WorkBuddy-Bench has
-no Claude Code executor. The improver still runs through OpenCode, so the model
-and setup steps above apply unchanged.
+no Claude Code executor.
 
 Set the executor model, a bare Anthropic model ID, in `.env`:
 
 ```bash
 HARNESS2_CLAUDE_MODEL=<model-id>
 ```
+
+By default the improver still runs through OpenCode, so `HARNESS2_SOLVER_MODEL`
+or `HARNESS2_IMPROVER_MODEL` and the setup steps above apply unchanged. To run
+the improver through Claude Code as well, add:
+
+```bash
+HARNESS2_IMPROVER_CHANNEL=claude_cli
+```
+
+Its model is then `HARNESS2_IMPROVER_MODEL` as a bare Anthropic ID, or the
+executor model when that is empty. With both on Claude Code, nothing starts
+OpenCode: setup skips its checkout and Bun, `harness2-check` does not ask for
+them, and `HARNESS2_SOLVER_MODEL` may stay empty. The judge is configured
+separately, as above.
 
 `HARNESS2_CLAUDE_AUTH` chooses how the CLI signs in:
 
@@ -170,7 +183,8 @@ HARNESS2_CLAUDE_MODEL=<model-id>
 
 Set `HARNESS2_CLAUDE_BIN` when `claude` is not on `PATH`. No setup step installs
 or pins the CLI; its version, the sign-in mode, and any gateway URL are part of
-the run identity, so a run directory cannot be resumed with a different one. Then pass
+the run identity, for the executor and for a Claude Code improver, so a run
+directory cannot be resumed with a different one. Then pass
 `--substrate cc` to checks, refinement, judging, and reporting:
 
 ```bash
@@ -195,6 +209,12 @@ whatever Git says. Workspaces are therefore created outside the checkout, under
 `/tmp/hevo_ws` for JobBench and the system temporary directory for LAB
 (`HARNESS2_LAB_CC_SCRATCH` overrides it), and a rollout is refused when a
 directory above its workspace carries Claude Code configuration.
+
+A Claude Code improver edits a copy of the harness, which on this executor
+contains a `CLAUDE.md` and a `.claude/` directory of its own. Claude Code may
+treat instructions in files it opens there as addressed to the improver, and
+may offer the harness's skills to it. The OpenCode improver is confined to its
+scratch directory; the Claude Code improver, like the executor, is not.
 
 Claude Code runs with permission prompts disabled, and it refuses that mode
 for the root user outside a sandbox. Review the

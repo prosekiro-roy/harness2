@@ -80,8 +80,8 @@ def resolve_channel_model(
         )
     if kind == "claude_cli" and "/" in model:
         raise ValueError(
-            f"claude_cli channel takes a bare Anthropic id "
-            f"(e.g. {config.PROPOSER_MODEL_BY_CHANNEL['claude_cli']!r}), got {model!r}"
+            f"claude_cli channel takes a bare Anthropic model id, without a provider "
+            f"prefix, in HARNESS2_IMPROVER_MODEL or HARNESS2_CLAUDE_MODEL; got {model!r}"
         )
     return ChannelSpec(kind, model, effort=effort, steps=steps, timeout=timeout)
 

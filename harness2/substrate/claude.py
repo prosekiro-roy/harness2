@@ -95,13 +95,8 @@ CLAUDE_SURFACE = SurfaceSpec(
     ),
 )
 
-# Credentials Claude Code reads for itself; everything else in SCRUB_ENV stays scrubbed.
-AUTH_KEYS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL")
-AUTH_MODES = ("login", "vertex")
-
-# Sign-in state Claude Code reads from the environment; every other CLAUDE*/ANTHROPIC_*
-# variable is dropped, since a host session exports its own tokens and settings that way.
-LOGIN_KEYS = (*AUTH_KEYS, "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CONFIG_DIR")
+AUTH_KEYS = config.CLAUDE_AUTH_KEYS
+AUTH_MODES = config.CLAUDE_AUTH_MODES
 _FRONTMATTER = re.compile(r"\A---[ \t]*\n(.*?\n)---[ \t]*\n?", re.S)
 
 
@@ -256,29 +251,7 @@ class ClaudeSubstrate:
         that is what the machine uses); `vertex` uses Application Default Credentials and a
         throwaway `config_dir`, so no state from the user's own Claude Code is read.
         """
-        mode = config.CLAUDE_AUTH
-        if mode not in AUTH_MODES:
-            raise config.ConfigError(f"HARNESS2_CLAUDE_AUTH must be one of {AUTH_MODES}")
-        keep = LOGIN_KEYS if mode == "login" else ()
-        env = {
-            name: value
-            for name, value in config.scrub_env(base_env, keep=AUTH_KEYS).items()
-            if name in keep or not name.startswith(("CLAUDE", "ANTHROPIC_"))
-        }
-        if mode == "vertex":
-            env.update(
-                {
-                    "CLAUDE_CODE_USE_VERTEX": "1",
-                    "ANTHROPIC_VERTEX_PROJECT_ID": config.VERTEX_PROJECT,
-                    "CLOUD_ML_REGION": config.VERTEX_REGION,
-                }
-            )
-            if config_dir is not None:
-                env["CLAUDE_CONFIG_DIR"] = str(config_dir)
-        # Rollouts must not learn from each other or change version under an experiment.
-        env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = "1"
-        env["DISABLE_AUTOUPDATER"] = "1"
-        return env
+        return config.claude_env(base_env, config_dir=config_dir)
 
     def execute(
         self, task_ref: str, install: Install, run_ids: list[str], timeout: int

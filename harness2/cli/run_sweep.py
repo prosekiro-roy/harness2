@@ -207,6 +207,14 @@ def _main(args: argparse.Namespace) -> int:
     return 2 if failed else 0
 
 
+def _improver() -> str:
+    if config.IMPROVER_CHANNEL == "claude_cli":
+        from ..substrate.claude import endpoint_identity
+
+        return f"{config.PROPOSER_MODEL_BY_CHANNEL['claude_cli']} via {endpoint_identity()}"
+    return config.IMPROVER_MODEL
+
+
 def _endpoint(substrate: str) -> str:
     if substrate == "cc":
         from ..substrate.claude import endpoint_identity
@@ -222,7 +230,7 @@ def _check_identity(adapter, args, namespace_dir: Path) -> None:
         "executor": {"oc": config.SOLVER_MODEL_OC, "cc": config.SOLVER_MODEL_CC}.get(
             args.substrate, config.SOLVER_MODEL_CX
         ),
-        "improver": config.IMPROVER_MODEL,
+        "improver": _improver(),
         "judge": config.JUDGE_MODEL,
         "project": config.VERTEX_PROJECT,
         "location": config.VERTEX_REGION,

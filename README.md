@@ -46,7 +46,8 @@ task-level recursion budget brings further gains.
 
 The release supports **parallel and sequential recursion**, **OpenCode and
 Codex executors**, and **JobBench, LAB, and WorkBuddy-Bench**. This fork adds a
-[Claude Code executor](docs/SETUP.md#claude-code-executor) for JobBench and LAB.
+[Claude Code executor](docs/SETUP.md#claude-code-executor) for JobBench and LAB, and can
+run the improver through Claude Code too.
 
 ## Video overview
 

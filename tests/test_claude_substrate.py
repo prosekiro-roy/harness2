@@ -38,7 +38,10 @@ SETTINGS = {
     "permissions": {"deny": ["Write"]},
     "hooks": {
         "PostToolUse": [
-            {"matcher": "Write", "hooks": [{"type": "command", "command": "python3 scripts/chk.py"}]}
+            {
+                "matcher": "Write",
+                "hooks": [{"type": "command", "command": "python3 scripts/chk.py"}],
+            }
         ]
     },
 }
@@ -452,7 +455,9 @@ class ClaudeCellTests(unittest.TestCase):
                 "claude:login 9.9.9 (Claude Code) https://gateway.example",
             )
         with patch.object(config, "CODEX_BASE_URL", "http://bridge"):
-            self.assertEqual((run_sweep._endpoint("cx"), run_sweep._endpoint("oc")), ("http://bridge", ""))
+            self.assertEqual(
+                (run_sweep._endpoint("cx"), run_sweep._endpoint("oc")), ("http://bridge", "")
+            )
 
 
 if __name__ == "__main__":
