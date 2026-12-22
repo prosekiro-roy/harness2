@@ -15,7 +15,7 @@ weights are fixed; results are compared across runs, so behaviour changes must b
 |---|---|
 | `harness2/core/` | Research logic: recursion, scheduling, proposer, selection, harness tree |
 | `harness2/benchmarks/` | JobBench, LAB and WorkBuddy adapters |
-| `harness2/substrate/` | Executor interface (`base.py`) and the OpenCode / Codex executors |
+| `harness2/substrate/` | Executor interface (`base.py`); OpenCode, Codex and Claude Code executors |
 | `harness2/cli/` | Entry points: `harness2`, `-judge`, `-report`, `-setup`, `-check`, `-demo` |
 | `third_party/` | Derived runners and upstream patches, checksummed in `dependencies/ASSETS.json` |
 | `dependencies/` | Downloaded pinned checkouts (ignored by Git); pins live in `harness2/config.py` |
@@ -51,6 +51,8 @@ weights are fixed; results are compared across runs, so behaviour changes must b
   and Codex load every `AGENTS.md`, skill and config between a workspace and its Git root, so
   `harness2` puts an empty Git repository at `runs/` (`preflight.isolate_runs`) to keep this
   harness out of rollouts. Never place agent configuration inside `runs/`.
+- Claude Code reads `CLAUDE.md` from every directory above a workspace, across Git roots, so
+  its rollouts run under the system temp directory and are refused below foreign config.
 - `harness2/config.py` is the authority for pins and versions; `dependencies/PINNED.md` only
   mirrors it.
 - Judging and reporting must use the same benchmark, executor, subset, `--k`, `--mode` and

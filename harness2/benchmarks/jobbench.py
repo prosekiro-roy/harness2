@@ -39,15 +39,18 @@ from ..core import tree as HT
 from ..core.spec import BenchPrompts, BenchSpec, resolve_channel_model
 from ..install import codex_config_error
 from ..substrate.base import Install, RunRequest
+from ..substrate.claude import CLAUDE_SURFACE, ClaudeSubstrate, require_clean_workspace
 from ..substrate.codex import CodexSubstrate
 from ..substrate.opencode import OUTPUT_TOKEN_MAX, OpencodeSubstrate
 from .tasks import discover, select
 
 _RUNNER_DIR = config.THIRD_PARTY / "jb_runner"
 _STORE_SEED_LOCK = threading.Lock()
+_CC_BASE_DONE: set[Path] = set()
 
 OC_RUNNER = Path(__file__).resolve().parent / "jb_opencode_runner.py"
 CX_RUNNER = _RUNNER_DIR / "run_benchmark_codex_cli_adapt.sh"
+CC_RUNNER = Path(__file__).resolve().parent / "jb_claude_runner.py"
 OC_BASE_HARNESS = _RUNNER_DIR / "harness_baseline_oc"
 CX_BASE_HARNESS = _RUNNER_DIR / "codex_base_harness"
 
@@ -494,9 +497,9 @@ def render_opencode_tree(staged: Path, render_dir: Path, ctx: dict) -> None:
             shutil.copy(p, rd / ".opencode" / "plugin" / p.name)
 
 
-_INSTALL_MODE = {"oc": "workspace_agents_md", "cx": "codex_root"}
+_INSTALL_MODE = {"oc": "workspace_agents_md", "cx": "codex_root", "cc": "claude_root"}
 
-_DEFAULT_TIMEOUT = {"oc": 2400, "cx": 3600}
+_DEFAULT_TIMEOUT = {"oc": 2400, "cx": 3600, "cc": 3600}
 
 
 def _channels() -> dict:
@@ -507,7 +510,7 @@ def _channels() -> dict:
 
 def make_spec(substrate: str) -> BenchSpec:
     if substrate not in _INSTALL_MODE:
-        raise ValueError(f"JobBench substrate must be 'oc' or 'cx', got {substrate!r}")
+        raise ValueError(f"JobBench substrate must be 'oc', 'cx' or 'cc', got {substrate!r}")
     return BenchSpec(
         name="jb",
         runs_root=config.RUNS / "jb",
@@ -516,7 +519,7 @@ def make_spec(substrate: str) -> BenchSpec:
         channels=_channels(),
         domain_word="profession",
         leak_globs=("RUBRICS.json", "eval_result/**", "expected/**", "reference/**"),
-        allow_subagents=(substrate == "oc"),
+        allow_subagents=(substrate in ("oc", "cc")),
         obs_trunc=config.JB_OBS_TRUNC,
         proposer_deliverables="contents",
     )
@@ -637,12 +640,12 @@ class JobBenchAdapter:
     ):
         self.split_file = split_file
         self.spec = make_spec(substrate)
-        launcher = self._launch_opencode if substrate == "oc" else self._launch_codex
-        self.substrate = (
-            OpencodeSubstrate(launcher=launcher)
-            if substrate == "oc"
-            else CodexSubstrate(launcher=launcher)
-        )
+        if substrate == "oc":
+            self.substrate = OpencodeSubstrate(launcher=self._launch_opencode)
+        elif substrate == "cx":
+            self.substrate = CodexSubstrate(launcher=self._launch_codex)
+        else:
+            self.substrate = ClaudeSubstrate(launcher=self._launch_claude)
         self.timeout = int(timeout or _DEFAULT_TIMEOUT[substrate])
         self.store = Path(store_root) if store_root else config.RUNS / "jb" / "dataset"
 
@@ -837,6 +840,25 @@ class JobBenchAdapter:
         self._run_runner(CX_RUNNER, env, wall=t + 600, label=label)
         return [self._require_artifacts(task_id, label)]
 
+    def _launch_claude(self, req: RunRequest, install: Install) -> list[Path]:
+        task_id, label, t = self._launch_common(req)
+        self.substrate.preflight()
+        env = self.substrate.exec_env()
+        env.update(
+            {
+                "TASK_IDS": task_id,
+                "LABEL": label,
+                "HARNESS_RENDER_DIR": str(install.staging_dir),
+                "TASKS_BASE_DIR": str(self.store),
+                "MODEL_ID": config.SOLVER_MODEL_CC,
+                "EFFORT": "high",
+                "TIMEOUT_PER_TASK": str(t),
+                "MAX_RETRIES": "2",
+            }
+        )
+        self._run_runner(CC_RUNNER, env, wall=2 * t + 600, label=label)
+        return [self._require_artifacts(task_id, label)]
+
     def _run_runner(self, runner: Path, env: dict, *, wall: int, label: str) -> None:
         """Run the packaged launcher; timeouts leave the rollout incomplete."""
         if not runner.is_file():
@@ -957,6 +979,8 @@ class JobBenchAdapter:
         return str(self._extract(d)["flat"]) if d.is_dir() else ""
 
     def base_harness(self) -> Path:
+        if self.substrate.name == "cc":
+            return self._claude_base_harness()
         base = OC_BASE_HARNESS if self.substrate.name == "oc" else CX_BASE_HARNESS
         if not HT.is_tree(self.substrate.surface(), base):
             raise FileNotFoundError(
@@ -965,6 +989,23 @@ class JobBenchAdapter:
                 f"every base rollout silently harness-free"
             )
         return base
+
+    def _claude_base_harness(self) -> Path:
+        """The Codex base instructions as CLAUDE.md, so both cells start from one text."""
+        source = CX_BASE_HARNESS / "AGENTS.md"
+        if not source.is_file():
+            raise FileNotFoundError(
+                f"JobBench base harness missing: {source} — restore third_party/jb_runner/; "
+                f"an absent base would make every base rollout silently harness-free"
+            )
+        d = self.spec.runs_root / f"_base_harness_cc_{os.getpid()}"
+        with _STORE_SEED_LOCK:
+            if d not in _CC_BASE_DONE:  # written once per process, never trusted from disk
+                HT.write_tree(
+                    CLAUDE_SURFACE, {"CLAUDE.md": source.read_text(encoding="utf-8")}, d
+                )
+                _CC_BASE_DONE.add(d)
+        return d
 
     def validate_tree(self, tree: dict) -> None:
         """JobBench adds no environment invariant beyond the framework rules."""
@@ -978,6 +1019,10 @@ class JobBenchAdapter:
             raise RuntimeError(
                 f"upstream JobBench judge missing at {judge_py}; run scripts/setup_benchmark.py jb"
             )
+        if self.substrate.name == "cc":
+            from .jb_opencode_runner import TEMP_BASE
+
+            require_clean_workspace(TEMP_BASE / "workspace")
         if self.substrate.name == "cx":
             config.require("HARNESS2_CODEX_API_KEY", needed_by="JB codex cells")
             # The rollout reads the endpoint from CODEX_HOME/config.toml, not from the
@@ -1179,6 +1224,7 @@ __all__ = [
     "render_opencode_tree",
     "OC_RUNNER",
     "CX_RUNNER",
+    "CC_RUNNER",
     "OC_BASE_HARNESS",
     "CX_BASE_HARNESS",
 ]

@@ -207,17 +207,27 @@ def _main(args: argparse.Namespace) -> int:
     return 2 if failed else 0
 
 
+def _endpoint(substrate: str) -> str:
+    if substrate == "cc":
+        from ..substrate.claude import endpoint_identity
+
+        return endpoint_identity()
+    return config.CODEX_BASE_URL if substrate == "cx" else ""
+
+
 def _check_identity(adapter, args, namespace_dir: Path) -> None:
     """Prevent a resumed run or library from silently mixing models or task partitions."""
     identity = {
         "method_version": config.METHOD_VERSION,
-        "executor": config.SOLVER_MODEL_OC if args.substrate == "oc" else config.SOLVER_MODEL_CX,
+        "executor": {"oc": config.SOLVER_MODEL_OC, "cc": config.SOLVER_MODEL_CC}.get(
+            args.substrate, config.SOLVER_MODEL_CX
+        ),
         "improver": config.IMPROVER_MODEL,
         "judge": config.JUDGE_MODEL,
         "project": config.VERTEX_PROJECT,
         "location": config.VERTEX_REGION,
         "judge_endpoint": config.JB_JUDGE_API_BASE,
-        "endpoint": config.CODEX_BASE_URL if args.substrate == "cx" else "",
+        "endpoint": _endpoint(args.substrate),
         "split": args.split,
         "tasks": _stream_for(adapter, args)[1],
         "max_tasks": args.max_tasks,

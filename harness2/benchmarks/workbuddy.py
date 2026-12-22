@@ -677,6 +677,12 @@ class WbAdapter:
         self.split_file = split_file
         if subset not in SUBSETS:
             raise ValueError(f"unknown subset {subset!r}; one of {sorted(SUBSETS)}")
+        if substrate == "cc":
+            raise ValueError(
+                "WorkBuddy-Bench has no Claude Code executor: its tasks run inside containers "
+                "that would need the CLI and its sign-in installed; use --substrate oc or cx "
+                "here, or --bench jb / lab with cc"
+            )
         if substrate not in SUBSTRATES:
             raise ValueError(f"unknown substrate {substrate!r}; one of {SUBSTRATES}")
         self.subset = subset

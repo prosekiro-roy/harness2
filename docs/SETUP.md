@@ -1,7 +1,8 @@
 # Setup guide
 
 Start with the [quick start](../README.md#install). This guide covers benchmark
-dependencies, model credentials, and the optional Codex executor. For individual
+dependencies, model credentials, and the optional Codex and Claude Code
+executors. For individual
 benchmarks, see the [benchmark guides](BENCHMARKS.md).
 
 ## Requirements
@@ -145,6 +146,58 @@ endpoint and model in `dependencies/codex/home/config.toml`; rerun setup after
 changing either. `harness2-check` reports stale configuration until then.
 
 Codex runs with its sandbox disabled. Review the
+[executor network restrictions](EXPERIMENTS.md#web-access) before evaluation.
+
+## Claude Code executor
+
+`--substrate cc` runs tasks with the [Claude Code](https://code.claude.com/docs)
+CLI already installed on the machine, on JobBench and LAB. WorkBuddy-Bench has
+no Claude Code executor. The improver still runs through OpenCode, so the model
+and setup steps above apply unchanged.
+
+Set the executor model, a bare Anthropic model ID, in `.env`:
+
+```bash
+HARNESS2_CLAUDE_MODEL=<model-id>
+```
+
+`HARNESS2_CLAUDE_AUTH` chooses how the CLI signs in:
+
+- `login` (default) uses the machine's own Claude Code sign-in, or
+  `ANTHROPIC_API_KEY` and `ANTHROPIC_BASE_URL` when those are set.
+- `vertex` uses Application Default Credentials and `GOOGLE_CLOUD_PROJECT`,
+  with an empty Claude Code home for each rollout.
+
+Set `HARNESS2_CLAUDE_BIN` when `claude` is not on `PATH`. No setup step installs
+or pins the CLI; its version, the sign-in mode, and any gateway URL are part of
+the run identity, so a run directory cannot be resumed with a different one. Then pass
+`--substrate cc` to checks, refinement, judging, and reporting:
+
+```bash
+harness2-setup lab
+harness2-check --bench lab --substrate cc
+harness2 --bench lab --substrate cc --k 1 --mode parallel \
+  --only-domains antitrust-competition --max-tasks 1
+```
+
+The harness is installed in each workspace as the files Claude Code loads
+itself: `CLAUDE.md`, `.claude/skills/`, `.claude/agents/`, `scripts/`, and the
+hooks of `.claude/settings.json`; every other settings key is dropped. Sessions
+read project settings only and start no MCP servers, so your own skills,
+agents, hooks, plugins, and connectors stay out of a rollout, and auto memory
+is off. Skill and subagent frontmatter is reduced to its name and description.
+Apart from the sign-in variables, no `CLAUDE*` or `ANTHROPIC_*` environment
+variable reaches the executor, including those a surrounding Claude Code
+session exports.
+
+Claude Code also reads `CLAUDE.md` from every directory above its workspace,
+whatever Git says. Workspaces are therefore created outside the checkout, under
+`/tmp/hevo_ws` for JobBench and the system temporary directory for LAB
+(`HARNESS2_LAB_CC_SCRATCH` overrides it), and a rollout is refused when a
+directory above its workspace carries Claude Code configuration.
+
+Claude Code runs with permission prompts disabled, and it refuses that mode
+for the root user outside a sandbox. Review the
 [executor network restrictions](EXPERIMENTS.md#web-access) before evaluation.
 
 ## Network access during setup

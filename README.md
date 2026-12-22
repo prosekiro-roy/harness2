@@ -45,7 +45,8 @@ JobBench, and 11.8 percentage points on LAB's partial pass rate. Increasing the
 task-level recursion budget brings further gains.
 
 The release supports **parallel and sequential recursion**, **OpenCode and
-Codex executors**, and **JobBench, LAB, and WorkBuddy-Bench**.
+Codex executors**, and **JobBench, LAB, and WorkBuddy-Bench**. This fork adds a
+[Claude Code executor](docs/SETUP.md#claude-code-executor) for JobBench and LAB.
 
 ## Video overview
 

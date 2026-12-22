@@ -35,6 +35,7 @@ class SubprocessEnvTests(unittest.TestCase):
     def test_scrub_env_across_launchers(self):
         from harness2.benchmarks import jobbench, lab, workbuddy
         from harness2.substrate.base import Install, RunRequest
+        from harness2.substrate.claude import ClaudeSubstrate
         from harness2.substrate.codex import CodexSubstrate
 
         cx = CodexSubstrate()
@@ -60,8 +61,10 @@ class SubprocessEnvTests(unittest.TestCase):
         with (
             patch.dict("os.environ", host),
             patch.object(config, "SOLVER_MODEL_OC", "google-vertex/gemini-test"),
+            patch.object(config, "CLAUDE_AUTH", "vertex"),
         ):
             launchers = {
+                "claude": ClaudeSubstrate().exec_env(config_dir=self.root),
                 "scrub_env": config.scrub_env(),
                 "proposer": prop_inst.env(),
                 "opencode": self.adapter.substrate.run_env(config.os.environ, self.root),

@@ -163,6 +163,22 @@ CODEX_CONTAINER_URL = env("HARNESS2_CODEX_CONTAINER_URL", CODEX_BASE_URL)
 VERTEX_PROXY_KEY = env("HARNESS2_CODEX_API_KEY", "")
 CODEX_HOME_DIR = DEPENDENCIES / "codex" / "home"
 
+# Claude Code executor: a bare Anthropic model id, and how the CLI signs in ("login" keeps
+# the machine's own Claude Code sign-in or API key; "vertex" uses the project above).
+SOLVER_MODEL_CC = env(
+    "HARNESS2_CLAUDE_MODEL",
+    SOLVER_MODEL_OC.split("/", 1)[1] if SOLVER_MODEL_OC.startswith("anthropic/") else "",
+)
+CLAUDE_AUTH = env("HARNESS2_CLAUDE_AUTH", "login")
+
+
+def claude_bin() -> str:
+    """The Claude Code CLI: HARNESS2_CLAUDE_BIN, else `claude` on PATH."""
+    import shutil
+
+    return str(env("HARNESS2_CLAUDE_BIN", "") or shutil.which("claude") or "claude")
+
+
 WB_SOLVER_MODEL = "harness2/solver"
 WB_WEB_JUDGE = "harness2/judge"
 WB_RENDER_PY = sys.executable

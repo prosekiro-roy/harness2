@@ -614,6 +614,21 @@ class _SurfaceText:
     tts_surface: str
 
 
+def _for_claude(codex_text: str) -> str:
+    """The Codex surface text with Claude Code's paths: both load one always-on file, a
+    skills directory and the same hook schema, so only the file names differ."""
+    return (
+        codex_text.replace("`AGENTS.md`", "`CLAUDE.md`")
+        .replace(".agents/skills", ".claude/skills")
+        .replace(
+            "`.codex/hooks.json` -- ONE JSON file, Claude-Code hook schema:",
+            "`.claude/settings.json` -- ONE JSON file holding ONLY a \"hooks\" object (any "
+            "other\nsettings key is dropped at install):",
+        )
+        .replace(".codex/hooks.json", ".claude/settings.json")
+    )
+
+
 def _build_surface_texts() -> dict[str, _SurfaceText]:
     oc_tts = "\n\n".join(
         [
@@ -657,6 +672,20 @@ def _build_surface_texts() -> dict[str, _SurfaceText]:
                 "that trigger line in the same edit.",
             ),
             tts_surface=cx_tts,
+        ),
+        "claude": _SurfaceText(
+            surface_md=_for_claude(_SURFACE_CODEX),
+            inv=_INV_TEMPLATE.replace(
+                "__LOOP_LEVER__",
+                "hook in `.claude/settings.json` -- for example, blocking a finish before a "
+                "{deliverable} exists, with a corrective reason",
+            ),
+            dom=_DOM_TEMPLATE.replace(
+                "__TRIGGER_SENTENCE__",
+                "A skill exists only once its name appears in `CLAUDE.md` as a trigger: write "
+                "that trigger line in the same edit.",
+            ),
+            tts_surface=_for_claude(cx_tts),
         ),
     }
 
