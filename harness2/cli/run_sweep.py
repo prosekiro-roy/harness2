@@ -140,9 +140,10 @@ def _main(args: argparse.Namespace) -> int:
 
     adapter = C.make_adapter(args.bench, args.subset, args.substrate, args.split_file)
     _stream_for(adapter, args)
-    from ..preflight import require_ready
+    from ..preflight import isolate_runs, require_ready
 
     require_ready(adapter, judge=True)
+    isolate_runs(config.RUNS)
 
     runs_root = C.runs_root_for(adapter)
     library_root = C.library_root_for(adapter, args.k, seed=args.seed)

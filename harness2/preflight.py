@@ -19,10 +19,56 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+from pathlib import Path
 
 from . import config
 from .install import PATCHES, missing_runners
 from .substrate.opencode import OpencodeSubstrate
+
+# What OpenCode and Codex load from every directory between a workspace and its Git root.
+AGENT_CONFIG = (
+    "AGENTS.md",
+    "CLAUDE.md",
+    ".agents",
+    ".claude",
+    ".codex",
+    ".opencode",
+    "opencode.json",
+    "opencode.jsonc",
+)
+
+
+def isolate_runs(runs: Path) -> bool:
+    """Keep an enclosing checkout's own agent configuration out of the rollouts under `runs`.
+
+    OpenCode and Codex walk up from a workspace to the nearest Git root and load every
+    instruction file, skill and config on the way, so a workspace under `<checkout>/runs`
+    would be solved with the developer harness of the checkout on top of the harness under
+    test. An empty Git repository at `runs` makes `runs` that root. It is created only when
+    there is something to keep out; returns whether it was.
+    """
+    runs = Path(runs).resolve()
+    if (runs / ".git").exists():
+        return False
+    home = Path.home().resolve()
+    for parent in runs.parents:
+        if parent == home:  # user-level configuration is global, not inherited by path
+            return False
+        if any((parent / name).exists() for name in AGENT_CONFIG):
+            break
+        if (parent / ".git").exists():  # the agents stop here too
+            return False
+    else:
+        return False
+    runs.mkdir(parents=True, exist_ok=True)
+    try:
+        subprocess.run(["git", "init", "-q", str(runs)], check=True, capture_output=True, text=True)
+    except (OSError, subprocess.CalledProcessError) as exc:
+        raise RuntimeError(
+            f"cannot isolate {runs} from the agent configuration of {parent}: git init failed "
+            f"({exc}); install git or set HARNESS2_RUNS_DIR outside that directory"
+        ) from exc
+    return True
 
 
 def check(adapter, *, judge=False) -> list[str]:
